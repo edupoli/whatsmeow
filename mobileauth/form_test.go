@@ -248,3 +248,24 @@ func TestClientMetricsEncodingMatchesJavaScript(t *testing.T) {
 		t.Fatalf("client_metrics = %q", got)
 	}
 }
+
+func TestIOSRegisterAndExistLengthsMatchReference(t *testing.T) {
+	state := newTestState(t)
+	state.CodeMethod = "sms"
+
+	exist, err := state.BuildPayload("/exist", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(exist) != 501 {
+		t.Fatalf("/exist plaintext = %d, esperado 501", len(exist))
+	}
+
+	register, err := state.BuildPayload("/register", true, state.RegisterExtra("123456"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(register) != 675 {
+		t.Fatalf("/register plaintext = %d, esperado 675", len(register))
+	}
+}
