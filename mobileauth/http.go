@@ -67,6 +67,10 @@ func NewClient(state *State, cfg ClientConfig) (*Client, error) {
 			return nil, fmt.Errorf("mobileauth: invalid proxy URL: %w", err)
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
+	} else {
+		// Match the reference: no SOCKS_PROXY means a direct connection, never
+		// whatever HTTP_PROXY/HTTPS_PROXY happen to be in the environment.
+		transport.Proxy = nil
 	}
 	logFn := cfg.Log
 	if logFn == nil {
