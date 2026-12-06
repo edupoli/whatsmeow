@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -55,6 +56,11 @@ func NewClient(state *State, cfg ClientConfig) (*Client, error) {
 		timeout = DefaultTimeout
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// The native client speaks HTTP/1.1 without advertising gzip on iOS. Keep
+	// those two off so Go does not add its own fingerprint (h2 ALPN, gzip).
+	transport.ForceAttemptHTTP2 = false
+	transport.DisableCompression = true
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
 	if cfg.ProxyURL != "" {
 		proxyURL, err := url.Parse(cfg.ProxyURL)
 		if err != nil {
