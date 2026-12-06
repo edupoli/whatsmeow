@@ -7,29 +7,43 @@
 package socket
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
 
+// rawConn is a plain TCP/TLS connection carrying WhatsApp frames. The mobile
+// primary-device transport is a raw TLS socket, not a websocket.
+type rawConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
 type FrameSocket struct {
 	parentCtx context.Context
 	cancelCtx context.Context
 	cancel    context.CancelFunc
 	conn      atomic.Pointer[websocket.Conn]
+	raw       atomic.Pointer[rawConn]
 	log       waLog.Logger
 	lock      sync.Mutex
 
 	URL         string
 	HTTPHeaders http.Header
 	HTTPClient  *http.Client
+	// RawDial, when set, makes the socket a plain framed stream over the
+	// returned connection instead of a websocket.
+	RawDial func(ctx context.Context) (net.Conn, error)
 
 	Frames chan []byte
 	Header []byte
@@ -60,12 +74,24 @@ func NewFrameSocket(log waLog.Logger, client *http.Client) *FrameSocket {
 }
 
 func (fs *FrameSocket) IsConnected() bool {
-	return fs.conn.Load() != nil
+	return fs.conn.Load() != nil || fs.raw.Load() != nil
 }
 
 func (fs *FrameSocket) Close(code websocket.StatusCode) {
 	fs.lock.Lock()
 	defer fs.lock.Unlock()
+
+	// Raw connections have no close handshake or status code.
+	if raw := fs.raw.Swap(nil); raw != nil {
+		fs.closed.Store(true)
+		_ = raw.Close()
+		fs.cancel()
+		fs.cancel = nil
+		if onDisconnect := fs.onDisconnect.Swap(nil); onDisconnect != nil {
+			go (*onDisconnect)(fs.parentCtx, code == 0)
+		}
+		return
+	}
 
 	conn := fs.conn.Swap(nil)
 	if conn == nil {
@@ -101,6 +127,16 @@ func (fs *FrameSocket) Connect(ctx context.Context) error {
 	fs.cancelCtx, fs.cancel = context.WithCancel(ctx)
 
 	fs.log.Debugf("Dialing %s", fs.URL)
+	if fs.RawDial != nil {
+		conn, err := fs.RawDial(ctx)
+		if err != nil {
+			fs.cancel()
+			return fmt.Errorf("%w: %w", ErrDialFailed, err)
+		}
+		fs.raw.Store(&rawConn{Conn: conn, reader: bufio.NewReaderSize(conn, 64*1024)})
+		go fs.rawReadPump(conn, ctx)
+		return nil
+	}
 	conn, resp, err := websocket.Dial(ctx, fs.URL, fs.makeDialOptions())
 	if err != nil {
 		if resp != nil {
@@ -123,7 +159,7 @@ func (fs *FrameSocket) Context() context.Context {
 
 func (fs *FrameSocket) SendFrame(data []byte) error {
 	conn := fs.conn.Load()
-	if conn == nil {
+	if conn == nil && fs.raw.Load() == nil {
 		return ErrSocketClosed
 	}
 	dataLength := len(data)
@@ -149,6 +185,13 @@ func (fs *FrameSocket) SendFrame(data []byte) error {
 
 	// Copy actual frame data
 	copy(wholeFrame[headerLength+FrameLengthSize:], data)
+
+	if raw := fs.raw.Load(); raw != nil {
+		_ = raw.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		_, err := raw.Write(wholeFrame)
+		_ = raw.SetWriteDeadline(time.Time{})
+		return err
+	}
 
 	return conn.Write(fs.cancelCtx, websocket.MessageBinary, wholeFrame)
 }
@@ -225,5 +268,29 @@ func (fs *FrameSocket) readPump(conn *websocket.Conn, ctx context.Context) {
 			continue
 		}
 		fs.processData(data)
+	}
+}
+
+// rawReadPump reads frames from a plain TCP/TLS connection. The mobile
+// transport has no websocket message boundaries, so bytes are fed straight into
+// the same 3-byte length framer the websocket path uses.
+func (fs *FrameSocket) rawReadPump(conn net.Conn, ctx context.Context) {
+	fs.log.Debugf("Frame raw read pump starting %p", fs)
+	defer func() {
+		fs.log.Debugf("Frame raw read pump exiting %p", fs)
+		go fs.Close(0)
+	}()
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := conn.Read(buf)
+		if n > 0 {
+			fs.processData(buf[:n])
+		}
+		if err != nil {
+			if !fs.closed.Load() && !errors.Is(ctx.Err(), context.Canceled) {
+				fs.log.Debugf("Raw connection closed: %v", err)
+			}
+			return
+		}
 	}
 }

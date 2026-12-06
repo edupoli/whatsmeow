@@ -181,6 +181,11 @@ type Client struct {
 	GetClientPayload func() *waWa6.ClientPayload
 	QRClientType     PairClientType
 
+	// MobileTransport, when set, makes Connect dial a raw TCP/TLS socket with
+	// the mobile prologue instead of the WhatsApp Web websocket. It is the
+	// transport used by a number registered as the account's primary device.
+	MobileTransport *MobileTransport
+
 	// Should untrusted identity errors be handled automatically? If true, the stored identity and existing signal
 	// sessions will be removed on untrusted identity errors, and an events.IdentityChange will be dispatched.
 	// If false, decrypting a message from untrusted devices will fail.
@@ -593,15 +598,22 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 		client = cli.preLoginHTTP
 	}
 	fs := socket.NewFrameSocket(cli.Log.Sub("Socket"), client)
-	if userAgent := cli.getUserAgent(); userAgent != "" {
-		fs.HTTPHeaders.Set("User-Agent", userAgent)
-	}
-	if cli.MessengerConfig != nil {
-		fs.URL = cli.MessengerConfig.WebsocketURL
-		fs.HTTPHeaders.Set("Origin", cli.MessengerConfig.BaseURL)
+	if cli.MobileTransport != nil {
+		fs.RawDial = cli.MobileTransport.Dial
+		if len(cli.MobileTransport.Prologue) > 0 {
+			fs.Header = cli.MobileTransport.Prologue
+		}
+	} else {
+		if userAgent := cli.getUserAgent(); userAgent != "" {
+			fs.HTTPHeaders.Set("User-Agent", userAgent)
+		}
+		if cli.MessengerConfig != nil {
+			fs.URL = cli.MessengerConfig.WebsocketURL
+			fs.HTTPHeaders.Set("Origin", cli.MessengerConfig.BaseURL)
+		}
+		maps.Copy(fs.HTTPHeaders, cli.WebSocketHeaders)
 	}
 	var queue chan *waBinary.Node
-	maps.Copy(fs.HTTPHeaders, cli.WebSocketHeaders)
 	if err := fs.Connect(ctx); err != nil {
 		fs.Close(0)
 		return err

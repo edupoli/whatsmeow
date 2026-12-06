@@ -5,40 +5,77 @@ package mobileauth
 import "encoding/hex"
 
 const (
-	// DefaultVersion is the iOS client version the reference authenticates with.
+	// DefaultVersion is the iOS client version the reference announces.
 	DefaultVersion = "2.26.47.74"
 	// DefaultOSVersion is the iPhone OS version announced in the User-Agent.
 	DefaultOSVersion = "17.4.1"
+	// DefaultOSBuild is the iOS build number.
+	DefaultOSBuild = "21E236"
 	// DefaultModel is the marketing model name in the User-Agent.
 	DefaultModel = "iPhone 15 Pro"
+	// DefaultModelID is the hardware identifier.
+	DefaultModelID = "iPhone16,1"
 	// DefaultManufacturer is the manufacturer in the User-Agent.
 	DefaultManufacturer = "Apple"
+
+	// AndroidDefaultVersion is the Android fallback the reference ships.
+	AndroidDefaultVersion = "2.26.39.79"
+	// AndroidDefaultOSVersion is the Android version of the default profile.
+	AndroidDefaultOSVersion = "14"
+	// AndroidDefaultOSBuild is the Android build of the default profile.
+	AndroidDefaultOSBuild = "UP1A.231005.007"
+	// AndroidDefaultModel is the default Android handset.
+	AndroidDefaultModel = "Samsung Galaxy S24 Ultra"
+	// AndroidDefaultModelID is its model id.
+	AndroidDefaultModelID = "SM-S928B"
+	// AndroidDefaultManufacturer is its manufacturer.
+	AndroidDefaultManufacturer = "Samsung"
+	// AndroidDefaultRAM is the usable RAM in GiB.
+	AndroidDefaultRAM = "11.55"
+	// AndroidDefaultFirstAPILevel is the SDK the phone shipped with.
+	AndroidDefaultFirstAPILevel = 34
+
 	// ReleaseChannel is the "rc" form field.
 	ReleaseChannel = "0"
+	// signalKeyType is the Signal DH key type byte.
+	signalKeyType = 5
 	// iosRegistrationSecret feeds the iOS registration token.
 	iosRegistrationSecret = "0a1mLfGUIBVrMKF1RdvLI5lkRBvof6vn0fD2QRSM"
+	// iosBusinessRegistrationSecret is the Business variant.
+	iosBusinessRegistrationSecret = "USUDuDYDeQhY4RF2fCSp5m3F6kJ1M2J8wS7bbNA2"
 )
+
+// RegistrationEndpoint is the base URL of the mobile registration API.
+const RegistrationEndpoint = "https://v.whatsapp.net/v2"
 
 // registrationPublicKey is the server X25519 public key for the ENC envelope.
 var registrationPublicKey = mustDecode32("8e8c0f74c3ebc5d7a6865c6c3c843856b06121cce8ea774d22fb6f122512302d")
 
-// Profile is the device identity announced during registration.
-type Profile struct {
-	OS           string
-	Version      string
-	OSVersion    string
-	Model        string
-	Manufacturer string
+// DefaultDevice is the reference's iOS profile.
+func DefaultDevice() Device {
+	return Device{
+		OS:              "ios",
+		Model:           DefaultModel,
+		Manufacturer:    DefaultManufacturer,
+		OSVersion:       DefaultOSVersion,
+		OSBuildNumber:   DefaultOSBuild,
+		ModelID:         DefaultModelID,
+		DeviceModelType: 2,
+	}
 }
 
-// DefaultProfile is the reference's iOS profile.
-func DefaultProfile() Profile {
-	return Profile{
-		OS:           "ios",
-		Version:      DefaultVersion,
-		OSVersion:    DefaultOSVersion,
-		Model:        DefaultModel,
-		Manufacturer: DefaultManufacturer,
+// AndroidDevice is the reference's default Android profile.
+func AndroidDevice() Device {
+	return Device{
+		OS:              "android",
+		Model:           AndroidDefaultModel,
+		Manufacturer:    AndroidDefaultManufacturer,
+		OSVersion:       AndroidDefaultOSVersion,
+		OSBuildNumber:   AndroidDefaultOSBuild,
+		ModelID:         AndroidDefaultModelID,
+		DeviceModelType: 2,
+		RAM:             AndroidDefaultRAM,
+		FirstAPILevel:   AndroidDefaultFirstAPILevel,
 	}
 }
 
@@ -49,12 +86,14 @@ type countryMetaEntry struct {
 	lc  string
 }
 
-func resolveLocale(cc string) (lg, lc, mcc, mnc string) {
+// CountryMeta returns the operator and locale the reference derives from a
+// calling code. Unknown codes fall back to a SIM-less 000/000 en/US.
+func CountryMeta(cc string) (mcc, mnc, lg, lc string) {
 	entry, ok := countryMeta[cc]
 	if !ok {
-		return "en", "US", "000", "000"
+		return "000", "000", "en", "US"
 	}
-	return entry.lg, entry.lc, entry.mcc, entry.mnc
+	return entry.mcc, entry.mnc, entry.lg, entry.lc
 }
 
 func mustDecode32(s string) [32]byte {
@@ -67,6 +106,7 @@ func mustDecode32(s string) [32]byte {
 	return out
 }
 
+// countryMeta is the reference CountryMeta table (cc -> mcc/mnc/lg/lc).
 var countryMeta = map[string]countryMetaEntry{
 	"1":   {mcc: "310", mnc: "410", lg: "en", lc: "US"},
 	"7":   {mcc: "250", mnc: "01", lg: "ru", lc: "RU"},

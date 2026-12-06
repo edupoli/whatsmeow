@@ -1,0 +1,107 @@
+package whatsmeow
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"time"
+
+	xproxy "golang.org/x/net/proxy"
+
+	"go.mau.fi/whatsmeow/mobileauth"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/util/keys"
+)
+
+// MobilePrologue is the first four bytes a mobile client writes before the
+// Noise handshake (WA magic 5, dictionary version 3).
+var MobilePrologue = []byte{'W', 'A', 5, 3}
+
+const (
+	// MobileHost is the primary-device endpoint.
+	MobileHost = "g.whatsapp.net"
+	// MobilePort is the primary-device TLS port.
+	MobilePort = "443"
+)
+
+// MobileTransport tells Client to use the raw mobile socket instead of the
+// WhatsApp Web websocket.
+type MobileTransport struct {
+	Dial     func(ctx context.Context) (net.Conn, error)
+	Prologue []byte
+}
+
+// NewDirectMobileTransport dials g.whatsapp.net over TLS. proxyAddr, when set,
+// is a SOCKS5 host:port (the reference's SOCKS_PROXY).
+func NewDirectMobileTransport(proxyAddr string) *MobileTransport {
+	return &MobileTransport{
+		Prologue: append([]byte(nil), MobilePrologue...),
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			dialer := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 15 * time.Second}
+			var conn net.Conn
+			var err error
+			if proxyAddr != "" {
+				socksDialer, socksErr := xproxy.SOCKS5("tcp", proxyAddr, nil, dialer)
+				if socksErr != nil {
+					return nil, fmt.Errorf("mobileauth: SOCKS5 dialer: %w", socksErr)
+				}
+				contextDialer, ok := socksDialer.(xproxy.ContextDialer)
+				if !ok {
+					return nil, fmt.Errorf("mobileauth: SOCKS5 dialer does not support contexts")
+				}
+				conn, err = contextDialer.DialContext(ctx, "tcp", net.JoinHostPort(MobileHost, MobilePort))
+			} else {
+				conn, err = dialer.DialContext(ctx, "tcp", net.JoinHostPort(MobileHost, MobilePort))
+			}
+			if err != nil {
+				return nil, err
+			}
+			tlsConn := tls.Client(conn, &tls.Config{ServerName: MobileHost, MinVersion: tls.VersionTLS12})
+			if err := tlsConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("mobileauth: TLS handshake: %w", err)
+			}
+			return tlsConn, nil
+		},
+	}
+}
+
+// ApplyMobileState copies a completed registration into a whatsmeow device so
+// it can connect as the account's primary device.
+func ApplyMobileState(device *store.Device, state *mobileauth.State, jid types.JID) error {
+	if err := state.Validate(); err != nil {
+		return err
+	}
+	var noisePriv, identityPriv, preKeyPriv [32]byte
+	copy(noisePriv[:], state.NoisePrivate)
+	copy(identityPriv[:], state.IdentityPrivate)
+	copy(preKeyPriv[:], state.SignedPreKeyPrivate)
+
+	var signature [64]byte
+	copy(signature[:], state.SignedPreKeySignature)
+
+	device.ID = &jid
+	device.NoiseKey = keys.NewKeyPairFromPrivateKey(noisePriv)
+	device.IdentityKey = keys.NewKeyPairFromPrivateKey(identityPriv)
+	device.SignedPreKey = &keys.PreKey{
+		KeyPair:   *keys.NewKeyPairFromPrivateKey(preKeyPriv),
+		KeyID:     state.SignedPreKeyID,
+		Signature: &signature,
+	}
+	device.RegistrationID = state.RegistrationID
+	device.Platform = state.Device.OS
+	if state.PushName != "" {
+		device.PushName = state.PushName
+	}
+	return nil
+}
+
+// JIDForPhone builds the primary-device JID for a registered number.
+func JIDForPhone(phone string) (types.JID, error) {
+	if phone == "" {
+		return types.EmptyJID, fmt.Errorf("mobileauth: empty phone number")
+	}
+	return types.NewJID(phone, types.DefaultUserServer), nil
+}

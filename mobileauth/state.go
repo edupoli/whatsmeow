@@ -10,67 +10,76 @@ import (
 	"go.mau.fi/whatsmeow/util/keys"
 )
 
-// State is one registration attempt's identity and device. It is the unit that
-// must survive between /exist, /code, /register and /consent, and across a pod
-// restart. It mirrors whalibmob's Store.js fields.
-type State struct {
-	CountryCode    string
-	NationalNumber string
-
-	Platform     string
-	Version      string
-	OSVersion    string
-	Model        string
-	Manufacturer string
-
-	LocaleLanguage string
-	LocaleCountry  string
-	SIMMCC         string
-	SIMMNC         string
-
-	NoisePrivate          [32]byte
-	IdentityPrivate       [32]byte
-	SignedPreKeyPrivate   [32]byte
-	SignedPreKeySignature [64]byte
-	SignedPreKeyID        uint32
-	RegistrationID        uint32
-
-	DeviceID        [16]byte
-	IdentityID      [16]byte
-	AccessSessionID [16]byte
-
-	PhoneID       string
-	AdvertisingID string
-	BackupToken   [20]byte
-	AdvSecretKey  [32]byte
+// Device is the handset profile announced on the registration request and on
+// the primary-device handshake. It mirrors whalibmob's DeviceConfig profiles.
+type Device struct {
+	OS                 string `json:"os"`
+	Business           bool   `json:"business,omitempty"`
+	Model              string `json:"model"`
+	Manufacturer       string `json:"manufacturer"`
+	OSVersion          string `json:"os_version"`
+	OSBuildNumber      string `json:"os_build_number,omitempty"`
+	OSBuildIncremental string `json:"os_build_incremental,omitempty"`
+	ModelID            string `json:"model_id,omitempty"`
+	DeviceModelType    int    `json:"device_model_type,omitempty"`
+	RAM                string `json:"ram,omitempty"`
+	FirstAPILevel      int    `json:"first_api_level,omitempty"`
+	Board              string `json:"board,omitempty"`
 }
 
-// NewState builds a fresh attempt with the reference's key/ID generation.
-func NewState(cc, national string, profile Profile) (*State, error) {
-	cc = digitsOnly(cc)
-	national = digitsOnly(national)
-	national = strings.TrimLeft(national, "0")
-	if cc == "" || national == "" {
-		return nil, fmt.Errorf("mobileauth: invalid country code or national number")
+// State is one registration attempt: the identity that must survive between
+// /exist, /code, /register and across a process restart.
+type State struct {
+	PhoneNumber string `json:"phone_number"`
+	Device      Device `json:"device"`
+	Version     string `json:"version"`
+
+	NoisePrivate []byte `json:"noise_private"`
+	NoisePublic  []byte `json:"noise_public"`
+
+	IdentityPrivate []byte `json:"identity_private"`
+	IdentityPublic  []byte `json:"identity_public"`
+
+	SignedPreKeyID        uint32 `json:"signed_pre_key_id"`
+	SignedPreKeyPrivate   []byte `json:"signed_pre_key_private"`
+	SignedPreKeyPublic    []byte `json:"signed_pre_key_public"`
+	SignedPreKeySignature []byte `json:"signed_pre_key_signature"`
+
+	RegistrationID uint32 `json:"registration_id"`
+
+	FDID            string `json:"fdid"`
+	DeviceID        []byte `json:"device_id"`
+	IdentityID      []byte `json:"identity_id"`
+	AdvertisingID   string `json:"advertising_id"`
+	BackupToken     []byte `json:"backup_token"`
+	AccessSessionID []byte `json:"access_session_id"`
+
+	CodeMethod  string `json:"code_method,omitempty"`
+	CodePending bool   `json:"code_pending,omitempty"`
+
+	FlashCLIFilter string `json:"flash_cli_filter,omitempty"`
+	FlashCLIPrefix string `json:"flash_cli_prefix,omitempty"`
+	FlashCLICC     string `json:"flash_cli_cc,omitempty"`
+	FlashCodeLen   int    `json:"flash_code_length,omitempty"`
+	FlashTimeout   int    `json:"flash_timeout,omitempty"`
+
+	PushName        string `json:"push_name,omitempty"`
+	PendingPushName string `json:"pending_push_name,omitempty"`
+
+	Registered bool `json:"registered,omitempty"`
+}
+
+// NewState builds a fresh attempt with the reference's key and ID generation
+// (Store.js createNewStore).
+func NewState(phoneNumber string, device Device) (*State, error) {
+	phone := digitsOnly(phoneNumber)
+	if phone == "" {
+		return nil, fmt.Errorf("mobileauth: empty phone number")
+	}
+	if device.OS == "" {
+		device = DefaultDevice()
 	}
 
-	if profile.OS == "" {
-		profile = DefaultProfile()
-	}
-	if profile.Version == "" {
-		profile.Version = DefaultVersion
-	}
-	if profile.OSVersion == "" {
-		profile.OSVersion = DefaultOSVersion
-	}
-	if profile.Model == "" {
-		profile.Model = DefaultModel
-	}
-	if profile.Manufacturer == "" {
-		profile.Manufacturer = DefaultManufacturer
-	}
-
-	lg, lc, mcc, mnc := resolveLocale(cc)
 	noise := keys.NewKeyPair()
 	identity := keys.NewKeyPair()
 
@@ -94,43 +103,82 @@ func NewState(cc, national string, profile Profile) (*State, error) {
 	phoneID := strings.ToLower(uuid.NewString())
 	advertisingID := uuid.NewString()
 
-	var identityID [16]byte
-	var accessSessionID [16]byte
-	var backupToken [20]byte
-	var advSecretKey [32]byte
-	for _, buf := range [][]byte{identityID[:], accessSessionID[:], backupToken[:], advSecretKey[:]} {
-		if _, err := rand.Read(buf); err != nil {
-			return nil, err
-		}
-	}
+	identityID := randomBytes(16)
+	accessSessionID := randomBytes(16)
+	backupToken := randomBytes(20)
 
-	s := &State{
-		CountryCode:           cc,
-		NationalNumber:        national,
-		Platform:              profile.OS,
-		Version:               profile.Version,
-		OSVersion:             profile.OSVersion,
-		Model:                 profile.Model,
-		Manufacturer:          profile.Manufacturer,
-		LocaleLanguage:        lg,
-		LocaleCountry:         lc,
-		SIMMCC:                mcc,
-		SIMMNC:                mnc,
-		NoisePrivate:          *noise.Priv,
-		IdentityPrivate:       *identity.Priv,
-		SignedPreKeyPrivate:   *signedPreKey.Priv,
-		SignedPreKeySignature: *signedPreKey.Signature,
+	return &State{
+		PhoneNumber:           phone,
+		Device:                device,
+		Version:               versionFor(device),
+		NoisePrivate:          clone(noise.Priv[:]),
+		NoisePublic:           clone(noise.Pub[:]),
+		IdentityPrivate:       clone(identity.Priv[:]),
+		IdentityPublic:        clone(identity.Pub[:]),
 		SignedPreKeyID:        signedPreKeyID,
+		SignedPreKeyPrivate:   clone(signedPreKey.Priv[:]),
+		SignedPreKeyPublic:    clone(signedPreKey.Pub[:]),
+		SignedPreKeySignature: clone(signedPreKey.Signature[:]),
 		RegistrationID:        registrationID,
-		DeviceID:              [16]byte(deviceUUID),
+		FDID:                  strings.ToLower(phoneID),
+		DeviceID:              deviceUUID[:],
 		IdentityID:            identityID,
-		AccessSessionID:       accessSessionID,
-		PhoneID:               phoneID,
 		AdvertisingID:         advertisingID,
 		BackupToken:           backupToken,
-		AdvSecretKey:          advSecretKey,
+		AccessSessionID:       accessSessionID,
+		PushName:              "User",
+	}, nil
+}
+
+func versionFor(device Device) string {
+	if device.OS == "android" {
+		return AndroidDefaultVersion
 	}
-	return s, nil
+	return DefaultVersion
+}
+
+// Validate checks the invariants a reloaded state must satisfy before it is
+// used to sign or encrypt anything.
+func (s *State) Validate() error {
+	if s == nil {
+		return fmt.Errorf("mobileauth: nil state")
+	}
+	if digitsOnly(s.PhoneNumber) == "" {
+		return fmt.Errorf("mobileauth: state has no phone number")
+	}
+	for name, pair := range map[string]struct{ priv, pub []byte }{
+		"noise":     {s.NoisePrivate, s.NoisePublic},
+		"identity":  {s.IdentityPrivate, s.IdentityPublic},
+		"signedPre": {s.SignedPreKeyPrivate, s.SignedPreKeyPublic},
+	} {
+		if len(pair.priv) != 32 || len(pair.pub) != 32 {
+			return fmt.Errorf("mobileauth: %s keypair is not 32/32 bytes", name)
+		}
+	}
+	if len(s.SignedPreKeySignature) != 64 {
+		return fmt.Errorf("mobileauth: signed pre-key signature is not 64 bytes")
+	}
+	if len(s.DeviceID) != 16 || len(s.IdentityID) != 16 || len(s.AccessSessionID) != 16 {
+		return fmt.Errorf("mobileauth: device/identity/access ids must be 16 bytes")
+	}
+	if len(s.BackupToken) != 20 {
+		return fmt.Errorf("mobileauth: backup token is not 20 bytes")
+	}
+	return nil
+}
+
+func randomBytes(n int) []byte {
+	out := make([]byte, n)
+	if _, err := rand.Read(out); err != nil {
+		panic("mobileauth: crypto/rand failed: " + err.Error())
+	}
+	return out
+}
+
+func clone(in []byte) []byte {
+	out := make([]byte, len(in))
+	copy(out, in)
+	return out
 }
 
 func digitsOnly(value string) string {
