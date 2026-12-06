@@ -43,9 +43,10 @@ const (
 	mobileRegistrationURL = "https://v.whatsapp.net/v2"
 	iosRegistrationSecret = "0a1mLfGUIBVrMKF1RdvLI5lkRBvof6vn0fD2QRSM"
 	// DefaultMobileVersion is the WhatsApp client version sent during registration.
-	// Measured against v.whatsapp.net: the version does not change the /code
-	// outcome, but it feeds the token, so keep it current anyway.
-	DefaultMobileVersion = "2.26.38.74"
+	// Kept in step with the iOS client that the reference implementation uses and
+	// that gets status=sent on /code for numbers where an older/Android profile is
+	// answered with no_routes. The version also feeds the registration token.
+	DefaultMobileVersion = "2.26.47.74"
 )
 
 // androidTokenKeyHex is the fixed HMAC key from the Android client.
