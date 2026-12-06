@@ -167,7 +167,11 @@ func (cli *Client) mobileOperation(ctx context.Context, operation, method string
 	return resp, err
 }
 
-func checkMobileStep(p *MobileRegistrationStatus, stage, method string) error {
+// checkMobileStage is the ordering rule: a step runs only in the stage that asks
+// for it. It knows nothing about cooldowns on purpose: a code that was already
+// delivered may be submitted while the server is still refusing a new code for
+// that channel. Only requesting another code spends that wait.
+func checkMobileStage(p *MobileRegistrationStatus, stage string) error {
 	if p == nil { // Legacy snapshots predate stage tracking.
 		return nil
 	}
@@ -177,17 +181,20 @@ func checkMobileStep(p *MobileRegistrationStatus, stage, method string) error {
 	if p.Stage != stage {
 		return fmt.Errorf("%w: stage=%s, expected=%s", ErrMobileRegistrationState, p.Stage, stage)
 	}
-	// A trava é a espera do próprio canal, não o retry_after global.
-	//
-	// O servidor devolve retry_after igual ao *_wait do canal que foi pedido — num
-	// log real, retry_after=172555 e sms_wait=172555 no mesmo /code, com voice_wait
-	// em 1555 e wa_old_wait em 0. Tratar retry_after como trava global deixaria os
-	// quatro canais bloqueados por 48h, incluindo o wa_old que o servidor disse estar
-	// livre. Pior: p.RetryAt é um max que nunca diminui, então a trava sobreviveria
-	// a qualquer resposta posterior.
-	//
-	// Os *_wait por canal permanecem sendo a autoridade, e é deles que o painel monta
-	// a contagem regressiva.
+	return nil
+}
+
+// checkMobileCooldown is the resend rule, applied only when asking for a new
+// code. The server returns retry_after equal to the *_wait of the channel that
+// was requested — in a real log retry_after=172555 and sms_wait=172555 on the
+// same /code, with voice_wait=1555 and wa_old_wait=0. Treating it as a global
+// lock would kill the four buttons for 48h, including a channel the server said
+// was free, and p.RetryAt is a max that never decreases. The per-channel wait is
+// the authority.
+func checkMobileCooldown(p *MobileRegistrationStatus, method string) error {
+	if p == nil {
+		return nil
+	}
 	retryAt := p.RetryAtByMethod[method]
 	if retryAt > time.Now().Unix() {
 		return &MobileCooldownError{RetryAt: retryAt}
@@ -221,7 +228,10 @@ func (cli *Client) RetryMobileCode(ctx context.Context, method string) (*MobileR
 	if p.Stage == MobileRegistrationWaitingCode {
 		stage = MobileRegistrationWaitingCode
 	}
-	if err := checkMobileStep(p, stage, method); err != nil {
+	if err := checkMobileStage(p, stage); err != nil {
+		return nil, err
+	}
+	if err := checkMobileCooldown(p, method); err != nil {
 		return nil, err
 	}
 	// No route is evidence only for the attempted channel. Do not manufacture a

@@ -1503,7 +1503,7 @@ func (cli *Client) SubmitMobileCode(ctx context.Context, code string) (*MobileRe
 		return nil, errors.New("no mobile registration in progress; call RequestMobileCode or ResumeMobileRegistration first")
 	}
 	if progress := cli.mobileRegistration.State.Progress; progress != nil {
-		if err := checkMobileStep(progress, MobileRegistrationWaitingCode, progress.Method); err != nil {
+		if err := checkMobileStage(progress, MobileRegistrationWaitingCode); err != nil {
 			return nil, err
 		}
 	}
@@ -1552,7 +1552,7 @@ func (cli *Client) SubmitMobileAgeConsent(ctx context.Context, consent MobileAge
 		return nil, errors.New("no mobile registration in progress; call RequestMobileCode or ResumeMobileRegistration first")
 	}
 	if progress := cli.mobileRegistration.State.Progress; progress != nil {
-		if err := checkMobileStep(progress, MobileRegistrationWaitingConsent, ""); err != nil {
+		if err := checkMobileStage(progress, MobileRegistrationWaitingConsent); err != nil {
 			return nil, err
 		}
 	}
@@ -1766,7 +1766,7 @@ func (cli *Client) registerMobile(ctx context.Context, code string, twoFactor bo
 	if twoFactor && cli.mobileRegistration != nil {
 		progress := cli.mobileRegistration.State.Progress
 		if progress != nil && progress.Stage == MobileRegistrationWaitingPIN {
-			if err := checkMobileStep(progress, MobileRegistrationWaitingPIN, ""); err != nil {
+			if err := checkMobileStage(progress, MobileRegistrationWaitingPIN); err != nil {
 				return nil, err
 			}
 			return cli.mobileOperation(ctx, "/register", "", func() (*MobileRegistrationResponse, error) {
