@@ -607,39 +607,46 @@ func (c *MobileRegistrationClient) SendFunnel(ctx context.Context, path string, 
 	return c.rawRequest(ctx, path, "ENC="+enc)
 }
 
-// RunOnboardingFunnel replays the funnel in the order the official app uses it.
+// funnelFields mirrors the native screen telemetry. The reference sends only
+// these fields on /pre_pn_client_log and /client_log; adding login/vname/os_version
+// there changes the body and the fingerprint check.
+func (c *MobileRegistrationClient) funnelFields(currentScreen, actionTaken, eventName string, withNumber bool) []string {
+	fields := make([]string, 0, 24)
+	if withNumber {
+		fields = append(fields, "cc", c.State.CountryCode, "in", c.State.NationalNumber)
+	}
+	fields = append(fields,
+		"lg", "en", "lc", "US",
+		"expid", base64.RawURLEncoding.EncodeToString(c.State.DeviceID[:]),
+		"fdid", c.State.fdid(),
+		"id", percentEncode(c.State.IdentityID[:]),
+		"current_screen", currentScreen,
+		"previous_screen", "",
+		"action_taken", actionTaken,
+		"event_name", eventName,
+	)
+	return fields
+}
+
+// sendFunnel is best-effort: the reference swallows funnel failures and still
+// sends the code. A rejected screen must not abort registration.
+func (c *MobileRegistrationClient) sendFunnel(ctx context.Context, path string, fields []string) {
+	_, _ = c.SendFunnel(ctx, path, fields)
+}
+
+// RunOnboardingFunnel replays the pre-number and enter-number screens, the same
+// two /client_log events the reference sends before /exist.
 func (c *MobileRegistrationClient) RunOnboardingFunnel(ctx context.Context) error {
-	phone := c.State.CountryCode + c.State.NationalNumber
-	steps := []struct {
-		path   string
-		fields []string
-	}{
-		{"/pre_pn_client_log", []string{
-			"cc", c.State.CountryCode, "in", c.State.NationalNumber,
-			"rc", "0", "lg", "en", "lc", "US", "login", phone,
-		}},
-		{"/reg_onboard_abprop", []string{
-			"cc", c.State.CountryCode, "in", c.State.NationalNumber,
-			"rc", "0", "lg", "en", "lc", "US", "login", phone,
-			"vname", c.State.Version,
-		}},
-		{"/client_log", []string{
-			"cc", c.State.CountryCode, "in", c.State.NationalNumber,
-			"rc", "0", "lg", "en", "lc", "US", "login", phone,
-			"vname", c.State.Version, "os_version", c.State.OSVersion,
-			"manufacture", c.State.Manufacturer, "model", c.State.Model,
-			"network_radio_type", "4", "simnum", "0", "fdid", strings.ToUpper(c.State.PhoneID),
-		}},
-	}
-	for _, step := range steps {
-		if _, err := c.SendFunnel(ctx, step.path, step.fields); err != nil {
-			var regErr *MobileRegistrationError
-			if errors.As(err, &regErr) {
-				continue // the funnel is best-effort; a rejection must not abort registration
-			}
-			return fmt.Errorf("%s: %w", step.path, err)
-		}
-	}
+	c.sendFunnel(ctx, "/pre_pn_client_log", c.funnelFields("enter_number", "session_start", "registration_session_start", false))
+	c.sendFunnel(ctx, "/client_log", c.funnelFields("enter_number", "exist_check", "exist_attempt", true))
+	return nil
+}
+
+// RunCodeFunnel replays the verify_<method> screen immediately before /code,
+// matching the reference's requestSmsCode flow.
+func (c *MobileRegistrationClient) RunCodeFunnel(ctx context.Context, method string) error {
+	screen := "verify_" + strings.TrimSpace(method)
+	c.sendFunnel(ctx, "/client_log", c.funnelFields(screen, "request_code", "request_code_attempt", true))
 	return nil
 }
 

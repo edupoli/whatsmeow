@@ -729,7 +729,10 @@ func (s *MobileRegistrationState) androidValues(method string) map[string]string
 // push_token (an empty one is answered with bad_param).
 func (s *MobileRegistrationState) BuildForm(order []string, extra map[string]string) ([]string, error) {
 	method := extra["method"]
-	encode := base64.URLEncoding.EncodeToString
+	// Base64 URL-safe sem padding, igual ao cliente nativo e à implementação de
+	// referência. O padding em authkey/e_*/expid muda o fingerprint e o servidor
+	// responde blocked em /code.
+	encode := base64.RawURLEncoding.EncodeToString
 	regID := make([]byte, 4)
 	binary.BigEndian.PutUint32(regID, s.RegistrationID)
 	preKeyID := make([]byte, 4)
@@ -805,8 +808,8 @@ func percentEncodeBytes(raw []byte) string {
 }
 
 func (s *MobileRegistrationState) BuildRegistrationForm(includeToken bool, extra map[string]string) []string {
-	// Padded base64 is what the endpoint expects for the key material.
-	encode := base64.URLEncoding.EncodeToString
+	// Sem padding, como o cliente nativo e a referência.
+	encode := base64.RawURLEncoding.EncodeToString
 	regID := make([]byte, 4)
 	binary.BigEndian.PutUint32(regID, s.RegistrationID)
 	preKeyID := make([]byte, 4)

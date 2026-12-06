@@ -1301,28 +1301,30 @@ func (cli *Client) RequestMobileCode(ctx context.Context, phone, method string) 
 		return nil, err
 	}
 
-	// The official app walks the onboarding funnel before /exist, and the server
-	// expects to have seen those requests.
-	if err = client.RunOnboardingFunnel(ctx); err != nil {
-		cli.Log.Warnf("Mobile onboarding funnel failed: %v", err)
-	}
-
-	existResp, err := client.CheckExists(ctx)
-	if err != nil {
-		return existResp, err
-	}
-
-	// Method selection: an explicit choice wins, otherwise the eligibility flags
-	// decide. All-zero flags are normal for a number the server has not seen, and
-	// /code still answers status=sent in that case, so don't refuse here.
+	// Method selection: an explicit choice wins and goes straight to /code, as the
+	// reference's --request-code does. Only an empty method needs /exist, and with
+	// it the pre-number/enter-number screens.
 	m := strings.TrimSpace(method)
 	if m == "" {
+		if err = client.RunOnboardingFunnel(ctx); err != nil {
+			cli.Log.Warnf("Mobile onboarding funnel failed: %v", err)
+		}
+		existResp, existErr := client.CheckExists(ctx)
+		if existErr != nil {
+			return existResp, existErr
+		}
 		m = existResp.PickMethod()
 		if m == "" {
 			m = "sms"
 		}
 	}
 	method = m
+
+	// The verify_<method> screen immediately before /code is what the reference
+	// sends on the successful path. It is best-effort and must not block /code.
+	if err = client.RunCodeFunnel(ctx, method); err != nil {
+		cli.Log.Warnf("Mobile code funnel failed: %v", err)
+	}
 
 	// Store the client before requesting: the code call itself is journaled, and
 	// the response is recorded against this client.
