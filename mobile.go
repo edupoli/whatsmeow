@@ -1,11 +1,15 @@
 package whatsmeow
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
@@ -43,28 +47,35 @@ func NewDirectMobileTransport(proxyURL string) *MobileTransport {
 			dialer := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 15 * time.Second}
 			var conn net.Conn
 			var err error
+			target := net.JoinHostPort(MobileHost, MobilePort)
 			if proxyURL != "" {
 				parsed, parseErr := url.Parse(proxyURL)
 				if parseErr != nil {
-					return nil, fmt.Errorf("mobileauth: invalid SOCKS5 URL: %w", parseErr)
+					return nil, fmt.Errorf("mobileauth: invalid proxy URL: %w", parseErr)
 				}
-				proxyAddr := parsed.Host
-				var auth *xproxy.Auth
-				if parsed.User != nil {
-					password, _ := parsed.User.Password()
-					auth = &xproxy.Auth{User: parsed.User.Username(), Password: password}
+				switch strings.ToLower(parsed.Scheme) {
+				case "socks5", "socks5h":
+					var auth *xproxy.Auth
+					if parsed.User != nil {
+						password, _ := parsed.User.Password()
+						auth = &xproxy.Auth{User: parsed.User.Username(), Password: password}
+					}
+					socksDialer, socksErr := xproxy.SOCKS5("tcp", parsed.Host, auth, dialer)
+					if socksErr != nil {
+						return nil, fmt.Errorf("mobileauth: SOCKS5 dialer: %w", socksErr)
+					}
+					contextDialer, ok := socksDialer.(xproxy.ContextDialer)
+					if !ok {
+						return nil, fmt.Errorf("mobileauth: SOCKS5 dialer does not support contexts")
+					}
+					conn, err = contextDialer.DialContext(ctx, "tcp", target)
+				case "http", "https":
+					conn, err = dialThroughHTTPProxy(ctx, dialer, parsed, target)
+				default:
+					return nil, fmt.Errorf("mobileauth: unsupported proxy scheme %q", parsed.Scheme)
 				}
-				socksDialer, socksErr := xproxy.SOCKS5("tcp", proxyAddr, auth, dialer)
-				if socksErr != nil {
-					return nil, fmt.Errorf("mobileauth: SOCKS5 dialer: %w", socksErr)
-				}
-				contextDialer, ok := socksDialer.(xproxy.ContextDialer)
-				if !ok {
-					return nil, fmt.Errorf("mobileauth: SOCKS5 dialer does not support contexts")
-				}
-				conn, err = contextDialer.DialContext(ctx, "tcp", net.JoinHostPort(MobileHost, MobilePort))
 			} else {
-				conn, err = dialer.DialContext(ctx, "tcp", net.JoinHostPort(MobileHost, MobilePort))
+				conn, err = dialer.DialContext(ctx, "tcp", target)
 			}
 			if err != nil {
 				return nil, err
@@ -116,3 +127,61 @@ func JIDForPhone(phone string) (types.JID, error) {
 	}
 	return types.NewJID(phone, types.DefaultUserServer), nil
 }
+
+// dialThroughHTTPProxy opens a CONNECT tunnel so the raw TLS transport can use
+// the same HTTP proxy the registration POSTs use.
+func dialThroughHTTPProxy(ctx context.Context, dialer *net.Dialer, proxyURL *url.URL, target string) (net.Conn, error) {
+	proxyAddr := proxyURL.Host
+	if proxyURL.Port() == "" {
+		if strings.EqualFold(proxyURL.Scheme, "https") {
+			proxyAddr = net.JoinHostPort(proxyURL.Hostname(), "443")
+		} else {
+			proxyAddr = net.JoinHostPort(proxyURL.Hostname(), "80")
+		}
+	}
+	conn, err := dialer.DialContext(ctx, "tcp", proxyAddr)
+	if err != nil {
+		return nil, fmt.Errorf("mobileauth: proxy dial: %w", err)
+	}
+	if strings.EqualFold(proxyURL.Scheme, "https") {
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: proxyURL.Hostname(), MinVersion: tls.VersionTLS12})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("mobileauth: proxy TLS handshake: %w", err)
+		}
+		conn = tlsConn
+	}
+
+	var request strings.Builder
+	fmt.Fprintf(&request, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", target, target)
+	if proxyURL.User != nil {
+		password, _ := proxyURL.User.Password()
+		credentials := base64.StdEncoding.EncodeToString([]byte(proxyURL.User.Username() + ":" + password))
+		fmt.Fprintf(&request, "Proxy-Authorization: Basic %s\r\n", credentials)
+	}
+	request.WriteString("\r\n")
+	if _, err := conn.Write([]byte(request.String())); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("mobileauth: proxy CONNECT write: %w", err)
+	}
+
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("mobileauth: proxy CONNECT response: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("mobileauth: proxy CONNECT returned %s", resp.Status)
+	}
+	return &bufferedConn{Conn: conn, reader: reader}, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
