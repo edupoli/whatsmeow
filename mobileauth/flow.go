@@ -49,6 +49,9 @@ type VerifyOptions struct {
 
 // currentScreen is verify_<method> after a request, else enter_number.
 func (c *Client) currentScreen() string {
+	if c.lastRequested != "" {
+		return "verify_" + c.lastRequested
+	}
 	if c.State.CodeMethod != "" {
 		return "verify_" + c.State.CodeMethod
 	}
@@ -222,7 +225,7 @@ func (c *Client) RequestCode(ctx context.Context, method string) (map[string]any
 		}
 		for {
 			extra := c.State.requestVerificationCodeParams(m, attemptNum)
-			c.State.CodeMethod = m
+			c.lastRequested = m
 			screen := c.currentScreen()
 			c.sendFunnel(ctx, "", screen, "request_code", "request_code_attempt")
 
@@ -237,6 +240,7 @@ func (c *Client) RequestCode(ctx context.Context, method string) (map[string]any
 
 			status, reason := stringField(result, "status"), stringField(result, "reason")
 			if status == "ok" || status == "sent" {
+				c.State.CodeMethod = m
 				c.saveFlashResult(m, result)
 				c.sendFunnel(ctx, "", screen, "request_code", "request_code_success")
 				return result, nil

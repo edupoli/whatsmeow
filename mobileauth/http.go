@@ -1,6 +1,7 @@
 package mobileauth
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -38,6 +39,7 @@ type Client struct {
 	http           *http.Client
 	pacing         bool
 	funnel         bool
+	lastRequested  string
 	log            func(format string, args ...any)
 	endpoint       string
 	previousScreen string
@@ -90,6 +92,8 @@ func NewClient(state *State, cfg ClientConfig) (*Client, error) {
 }
 
 func registrationHeaders(device Device, version string) http.Header {
+	// Keys are assigned directly so the native casing survives: Go's Set
+	// canonicalises them (request_token -> Request_token).
 	headers := http.Header{}
 	if strings.EqualFold(device.OS, "android") {
 		modelID := device.ModelID
@@ -100,22 +104,22 @@ func registrationHeaders(device Device, version string) http.Header {
 		if device.Business {
 			platform = "SMBA"
 		}
-		headers.Set("User-Agent", fmt.Sprintf("WhatsApp/%s %s/%s Device/%s-%s",
-			version, platform, device.OSVersion, device.Manufacturer, modelID))
-		headers.Set("WaMsysRequest", "1")
-		headers.Set("request_token", strings.ToUpper(uuid.NewString()))
-		headers.Set("Content-Type", "application/x-www-form-urlencoded")
-		headers.Set("Connection", "Keep-Alive")
-		headers.Set("Accept-Encoding", "gzip")
+		headers["User-Agent"] = []string{fmt.Sprintf("WhatsApp/%s %s/%s Device/%s-%s",
+			version, platform, device.OSVersion, device.Manufacturer, modelID)}
+		headers["WaMsysRequest"] = []string{"1"}
+		headers["request_token"] = []string{strings.ToUpper(uuid.NewString())}
+		headers["Content-Type"] = []string{"application/x-www-form-urlencoded"}
+		headers["Connection"] = []string{"Keep-Alive"}
+		headers["Accept-Encoding"] = []string{"gzip"}
 		return headers
 	}
 	platform := "iOS"
 	if device.Business {
 		platform = "SMB iOS"
 	}
-	headers.Set("User-Agent", fmt.Sprintf("WhatsApp/%s %s/%s Device/%s",
-		version, platform, device.OSVersion, device.Model))
-	headers.Set("Content-Type", "application/x-www-form-urlencoded")
+	headers["User-Agent"] = []string{fmt.Sprintf("WhatsApp/%s %s/%s Device/%s",
+		version, platform, device.OSVersion, device.Model)}
+	headers["Content-Type"] = []string{"application/x-www-form-urlencoded"}
 	return headers
 }
 
@@ -146,7 +150,7 @@ func (c *Client) post(ctx context.Context, path, body, query string) (map[string
 		return nil, &APIError{StatusCode: 413, Path: path, Body: "response too large"}
 	}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Encoding")), "gzip") {
-		if reader, gzErr := gzip.NewReader(strings.NewReader(string(raw))); gzErr == nil {
+		if reader, gzErr := gzip.NewReader(bytes.NewReader(raw)); gzErr == nil {
 			if inflated, readErr := io.ReadAll(io.LimitReader(reader, maxResponseBytes)); readErr == nil {
 				raw = inflated
 			}

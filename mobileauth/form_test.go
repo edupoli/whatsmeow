@@ -221,3 +221,30 @@ func hexNibble(c byte) byte {
 	}
 	return 0
 }
+
+func TestAndroidHeadersKeepNativeCase(t *testing.T) {
+	h := registrationHeaders(AndroidDevice(), "2.26.39.79")
+	if len(h["WaMsysRequest"]) == 0 || h["WaMsysRequest"][0] != "1" {
+		t.Fatalf("WaMsysRequest = %v", h["WaMsysRequest"])
+	}
+	if len(h["request_token"]) == 0 {
+		t.Fatal("request_token perdeu o case nativo")
+	}
+	if len(h["Accept-Encoding"]) == 0 || h["Accept-Encoding"][0] != "gzip" {
+		t.Fatalf("headers = %v", h)
+	}
+	if len(h["Connection"]) == 0 || h["Connection"][0] != "Keep-Alive" {
+		t.Fatalf("Connection = %v", h["Connection"])
+	}
+	if !strings.Contains(h["User-Agent"][0], "Device/Samsung-SM-S928B") {
+		t.Fatalf("UA = %q", h["User-Agent"][0])
+	}
+}
+
+func TestClientMetricsEncodingMatchesJavaScript(t *testing.T) {
+	got := buildClientMetrics(1, "724")
+	want := "%7B%22attempts%22%3A1%2C%22app_campaign_download_source%22%3A%22google-play%7Cunknown%22%2C%22is_sim_absent%22%3Afalse%7D"
+	if got != want {
+		t.Fatalf("client_metrics = %q", got)
+	}
+}
