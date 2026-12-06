@@ -363,6 +363,25 @@ func (c *Client) VerifyCode(ctx context.Context, code string, opts VerifyOptions
 		Message: fmt.Sprintf("Verification failed: %s", reason)}
 }
 
+// SubmitTwoFactor sends the account's two-step PIN after a separate prompt.
+func (c *Client) SubmitTwoFactor(ctx context.Context, pin string) (map[string]any, error) {
+	c.sendFunnel(ctx, "verify_twofac", "verify_twofac", "twofac_submitted", "twofac_submitted")
+	plain, err := c.State.BuildPayload("/security", true, pairs("code", normalizeCode(pin)))
+	if err != nil {
+		return nil, err
+	}
+	response, err := c.send(ctx, "/security", plain)
+	if err != nil {
+		return nil, err
+	}
+	if isSuccessStatus(stringField(response, "status")) {
+		c.sendFunnel(ctx, "verify_twofac", "account_verification_complete", "twofac_submitted", "twofac_success")
+		return c.adoptCanonicalNumber(response), nil
+	}
+	return nil, &RegistrationError{StatusCode: 401, Reason: stringField(response, "reason"), Raw: response,
+		Message: "Two-step verification PIN refused."}
+}
+
 func hasChallenge(result map[string]any) bool {
 	image := stringField(result, "image_blob")
 	audio := stringField(result, "audio_blob")
@@ -539,6 +558,9 @@ func decodeOrNil(value string) []byte {
 	}
 	return nil
 }
+
+// WaitHint selects the server's requested wait in seconds.
+func WaitHint(result map[string]any, method string) int { return waitHint(result, method) }
 
 // waitHint selects the server's requested wait in seconds.
 func waitHint(result map[string]any, method string) int {
