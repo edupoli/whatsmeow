@@ -90,15 +90,17 @@ type MobileRegistrationState struct {
 	RegistrationID        uint32
 
 	// Stable identifiers
-	CountryCode     string
-	NationalNumber  string
-	Version         string // iOS version for token (e.g. "2.26.38.72")
-	OSVersion       string // Android OS version (e.g. "14")
-	Model           string // Device model (e.g. "sdk_gphone64_x86_64")
-	Manufacturer    string // Device manufacturer (e.g. "Google")
-	PhoneID         string // FDID, lowercase UUID
-	DeviceID        [16]byte
-	IdentityID      [20]byte
+	CountryCode    string
+	NationalNumber string
+	Version        string // iOS version for token (e.g. "2.26.38.72")
+	OSVersion      string // Android OS version (e.g. "14")
+	Model          string // Device model (e.g. "sdk_gphone64_x86_64")
+	Manufacturer   string // Device manufacturer (e.g. "Google")
+	PhoneID        string // FDID, lowercase UUID
+	DeviceID       [16]byte
+	// 16 bytes, as the reference/native client sends in `id`. 20 bytes changes
+	// the form length and is answered with a security block on /code.
+	IdentityID      [16]byte
 	AccessSessionID [16]byte
 
 	// Android-specific fields (sizes from captured traffic)
@@ -380,7 +382,7 @@ func RestoreMobileRegistrationState(data []byte) (*MobileRegistrationState, erro
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return nil, err
 	}
-	if len(snap.DeviceID) != 16 || len(snap.IdentityID) != 20 || len(snap.AccessSessionID) != 16 {
+	if len(snap.DeviceID) != 16 || len(snap.IdentityID) != 16 || len(snap.AccessSessionID) != 16 {
 		return nil, errors.New("invalid identifier lengths in snapshot")
 	}
 	if len(snap.BackupToken) != 20 || len(snap.AndroidID) != 32 {
@@ -539,7 +541,9 @@ func MobileEncrypt(plain []byte, ephemeralPriv *ecdh.PrivateKey) (string, error)
 	nonce := make([]byte, gcm.NonceSize()) // 12 bytes zero
 	ciphertext := gcm.Seal(nil, nonce, plain, nil)
 	envelope := append(ephemeralPriv.PublicKey().Bytes(), ciphertext...)
-	return base64.RawURLEncoding.EncodeToString(envelope), nil
+	// O ENC do cliente nativo/referência usa base64url COM padding; o restante
+	// dos campos de chave usa sem padding. Misturar os dois muda o corpo.
+	return base64.URLEncoding.EncodeToString(envelope), nil
 }
 
 // SignENC signs the ASCII ENC text with ECDSA-P256-SHA256, returns base64url DER signature.
