@@ -10,7 +10,10 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -156,7 +159,7 @@ func (cli *Client) handleConnectFailure(ctx context.Context, node *waBinary.Node
 }
 
 func (cli *Client) handleConnectSuccess(ctx context.Context, node *waBinary.Node) {
-	if !cli.paired.Load() {
+	if !cli.paired.Load() && (cli.Store == nil || cli.Store.ID == nil) {
 		cli.Log.Warnf("Received connect success without pairing, ignoring")
 		return
 	}
@@ -167,6 +170,23 @@ func (cli *Client) handleConnectSuccess(ctx context.Context, node *waBinary.Node
 	ag := node.AttrGetter()
 	nodeLID := ag.JID("lid")
 	cli.serverTimeOffset.Store(int64(ag.UnixTime("t").Sub(time.Now().Round(time.Second))))
+
+	// The primary-device success carries the account's signed device identity.
+	// Persisting it is what lets later stanzas attach the ADV identity after a
+	// restart (whalibmob Client._parseSuccessNode does the same).
+	if devIDNode, ok := node.GetOptionalChildByTag("device-identity"); ok {
+		if raw, ok := devIDNode.Content.([]byte); ok && len(raw) > 0 {
+			var identity waAdv.ADVSignedDeviceIdentity
+			if err := proto.Unmarshal(raw, &identity); err != nil {
+				cli.Log.Warnf("Failed to unmarshal device identity from success: %v", err)
+			} else {
+				cli.Store.Account = proto.Clone(&identity).(*waAdv.ADVSignedDeviceIdentity)
+				if err := cli.Store.Save(ctx); err != nil {
+					cli.Log.Warnf("Failed to save device identity from success: %v", err)
+				}
+			}
+		}
+	}
 
 	if !cli.Store.LID.IsEmpty() && !nodeLID.IsEmpty() && cli.Store.LID != nodeLID {
 		// This should probably never happen, but check just in case.
