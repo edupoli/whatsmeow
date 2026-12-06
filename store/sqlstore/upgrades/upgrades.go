@@ -15,4 +15,8 @@ import (
 //go:embed *.sql
 var upgrades embed.FS
 
-var Table = dbutil.BuildUpgradeTable().WithFS(upgrades).Finish()
+// Schema v18 is already deployed; keep its migration history even though the
+// current client code no longer uses the mobile metadata.
+var Table = dbutil.BuildUpgradeTable().WithFS(upgrades).
+	WithRaw(17, 18, 18, "Reconcile mobile device metadata", dbutil.TxnModeOn, upgradeMobileDevice).
+	Finish()
