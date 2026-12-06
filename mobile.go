@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/url"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
@@ -33,17 +34,27 @@ type MobileTransport struct {
 	Prologue []byte
 }
 
-// NewDirectMobileTransport dials g.whatsapp.net over TLS. proxyAddr, when set,
-// is a SOCKS5 host:port (the reference's SOCKS_PROXY).
-func NewDirectMobileTransport(proxyAddr string) *MobileTransport {
+// NewDirectMobileTransport dials g.whatsapp.net over TLS. proxyURL, when set,
+// is a SOCKS5 URL, optionally with user:pass (the reference's SOCKS_PROXY).
+func NewDirectMobileTransport(proxyURL string) *MobileTransport {
 	return &MobileTransport{
 		Prologue: append([]byte(nil), MobilePrologue...),
 		Dial: func(ctx context.Context) (net.Conn, error) {
 			dialer := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 15 * time.Second}
 			var conn net.Conn
 			var err error
-			if proxyAddr != "" {
-				socksDialer, socksErr := xproxy.SOCKS5("tcp", proxyAddr, nil, dialer)
+			if proxyURL != "" {
+				parsed, parseErr := url.Parse(proxyURL)
+				if parseErr != nil {
+					return nil, fmt.Errorf("mobileauth: invalid SOCKS5 URL: %w", parseErr)
+				}
+				proxyAddr := parsed.Host
+				var auth *xproxy.Auth
+				if parsed.User != nil {
+					password, _ := parsed.User.Password()
+					auth = &xproxy.Auth{User: parsed.User.Username(), Password: password}
+				}
+				socksDialer, socksErr := xproxy.SOCKS5("tcp", proxyAddr, auth, dialer)
 				if socksErr != nil {
 					return nil, fmt.Errorf("mobileauth: SOCKS5 dialer: %w", socksErr)
 				}
