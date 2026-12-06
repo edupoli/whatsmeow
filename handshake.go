@@ -8,6 +8,7 @@ package whatsmeow
 
 import (
 	"crypto/hmac"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -150,6 +151,14 @@ func checkCertValidity(cert *waCert.CertChain_NoiseCertificate_Details) error {
 }
 
 func verifyServerCert(certDecrypted, staticDecrypted []byte) error {
+	// The mobile endpoint can send a flat NoiseCertificate instead of the web
+	// chain: field 1 details, field 2 a 64-byte root signature, and the server
+	// static key in details field 5 (whalibmob validates both shapes).
+	var flat waCert.NoiseCertificate
+	if proto.Unmarshal(certDecrypted, &flat) == nil && len(flat.Signature) == 64 && len(flat.Details) > 0 {
+		return verifyFlatNoiseCert(&flat, staticDecrypted)
+	}
+
 	var certChain waCert.CertChain
 	err := proto.Unmarshal(certDecrypted, &certChain)
 	if err != nil {
@@ -188,4 +197,72 @@ func verifyServerCert(certDecrypted, staticDecrypted []byte) error {
 		return fmt.Errorf("leaf cert cert %w", err)
 	}
 	return nil
+}
+
+// verifyFlatNoiseCert validates the flat certificate variant used by the mobile
+// endpoint and binds its certified key to the server static key.
+func verifyFlatNoiseCert(cert *waCert.NoiseCertificate, staticDecrypted []byte) error {
+	if !ecc.VerifySignature(ecc.NewDjbECPublicKey(WACertPubKey), cert.Details, [64]byte(cert.Signature)) {
+		return fmt.Errorf("failed to verify flat certificate signature")
+	}
+	key, err := pbLenFieldBytes(cert.Details, 5)
+	if err != nil {
+		return fmt.Errorf("failed to read flat certificate key: %w", err)
+	}
+	if len(key) == 33 && key[0] == 0x05 {
+		key = key[1:]
+	}
+	if len(key) != 32 {
+		return fmt.Errorf("unexpected length of flat certificate key %d (expected 32)", len(key))
+	}
+	if !hmac.Equal(key, staticDecrypted) {
+		return fmt.Errorf("flat cert key doesn't match decrypted static")
+	}
+	return nil
+}
+
+// pbLenFieldBytes reads a length-delimited protobuf field without importing a
+// schema that does not model the flat certificate.
+func pbLenFieldBytes(buf []byte, fieldNum int) ([]byte, error) {
+	for len(buf) > 0 {
+		tag, n := binary.Uvarint(buf)
+		if n <= 0 {
+			return nil, fmt.Errorf("invalid protobuf tag")
+		}
+		buf = buf[n:]
+		wireType := tag & 7
+		number := int(tag >> 3)
+		switch wireType {
+		case 0:
+			_, n = binary.Uvarint(buf)
+			if n <= 0 {
+				return nil, fmt.Errorf("invalid protobuf varint")
+			}
+			buf = buf[n:]
+		case 2:
+			length, n := binary.Uvarint(buf)
+			if n <= 0 || uint64(len(buf[n:])) < length {
+				return nil, fmt.Errorf("invalid protobuf length")
+			}
+			buf = buf[n:]
+			value := buf[:length]
+			if number == fieldNum {
+				return value, nil
+			}
+			buf = buf[length:]
+		case 1:
+			if len(buf) < 8 {
+				return nil, fmt.Errorf("invalid protobuf fixed64")
+			}
+			buf = buf[8:]
+		case 5:
+			if len(buf) < 4 {
+				return nil, fmt.Errorf("invalid protobuf fixed32")
+			}
+			buf = buf[4:]
+		default:
+			return nil, fmt.Errorf("unsupported protobuf wire type %d", wireType)
+		}
+	}
+	return nil, fmt.Errorf("field %d not found", fieldNum)
 }
