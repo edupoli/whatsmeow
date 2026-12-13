@@ -10,7 +10,10 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -173,6 +176,20 @@ func (cli *Client) handleConnectSuccess(ctx context.Context, node *waBinary.Node
 		cli.Log.Warnf("Stored LID doesn't match one in connect success: %s != %s", cli.Store.LID, nodeLID)
 		cli.Store.LID = types.EmptyJID
 	}
+	if identityNode, ok := node.GetOptionalChildByTag("device-identity"); ok {
+		if identityBytes, ok := identityNode.Content.([]byte); ok && len(identityBytes) > 0 {
+			var account waAdv.ADVSignedDeviceIdentity
+			if err := proto.Unmarshal(identityBytes, &account); err == nil {
+				cli.Store.Account = &account
+				if err := cli.Store.Save(ctx); err != nil {
+					cli.Log.Warnf("Failed to save device identity from connect success: %v", err)
+				}
+			} else {
+				cli.Log.Warnf("Failed to parse device identity from connect success: %v", err)
+			}
+		}
+	}
+
 	if cli.Store.LID.IsEmpty() && !nodeLID.IsEmpty() {
 		cli.Store.LID = nodeLID
 		err := cli.Store.Save(ctx)

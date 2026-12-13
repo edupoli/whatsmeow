@@ -1101,7 +1101,7 @@ func (cli *Client) preparePeerMessageNode(
 			"appdata": "default",
 		},
 	}, *encrypted}
-	if isPreKey && cli.MessengerConfig == nil {
+	if isPreKey && cli.MessengerConfig == nil && cli.hasDeviceIdentity() {
 		content = append(content, cli.makeDeviceIdentityNode())
 	}
 	return &waBinary.Node{
@@ -1119,7 +1119,7 @@ func (cli *Client) getMessageContent(
 	extraParams nodeExtraParams,
 ) []waBinary.Node {
 	content := []waBinary.Node{baseNode}
-	if includeIdentity {
+	if includeIdentity && cli.hasDeviceIdentity() {
 		content = append(content, cli.makeDeviceIdentityNode())
 	}
 	switch msgAttrs["type"] {
@@ -1277,6 +1277,18 @@ func marshalMessage(to types.JID, message *waE2E.Message) (plaintext, dsmPlainte
 	}
 
 	return
+}
+
+// hasDeviceIdentity reports whether the server issued an ADVSignedDeviceIdentity.
+// Primary (SMS-registered) devices never receive one, and an empty
+// <device-identity> node makes recipients reject the pre-key message.
+func (cli *Client) hasDeviceIdentity() bool {
+	account := cli.Store.Account
+	return account != nil &&
+		len(account.Details) > 0 &&
+		len(account.AccountSignature) == 64 &&
+		len(account.AccountSignatureKey) == 32 &&
+		len(account.DeviceSignature) == 64
 }
 
 func (cli *Client) makeDeviceIdentityNode() waBinary.Node {

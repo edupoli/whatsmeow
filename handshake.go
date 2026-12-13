@@ -100,6 +100,8 @@ func (cli *Client) doHandshake(fs *socket.FrameSocket, ephemeralKP keys.KeyPair)
 	var clientPayload *waWa6.ClientPayload
 	if cli.GetClientPayload != nil {
 		clientPayload = cli.GetClientPayload()
+	} else if cli.isMobileTransport() {
+		clientPayload = cli.mobileClientPayload()
 	} else {
 		clientPayload = cli.Store.GetClientPayload()
 	}
@@ -149,7 +151,40 @@ func checkCertValidity(cert *waCert.CertChain_NoiseCertificate_Details) error {
 	return nil
 }
 
+// verifyFlatServerCert checks the single-certificate shape the mobile server
+// returns: signed directly by the root CA, with the key in the details.
+func verifyFlatServerCert(cert *waCert.NoiseCertificate, staticDecrypted []byte) error {
+	if !ecc.VerifySignature(ecc.NewDjbECPublicKey(WACertPubKey), cert.Details, [64]byte(cert.Signature)) {
+		return fmt.Errorf("failed to verify noise certificate signature")
+	}
+	var details waCert.NoiseCertificate_Details
+	if err := proto.Unmarshal(cert.Details, &details); err != nil {
+		return fmt.Errorf("failed to unmarshal noise certificate details: %w", err)
+	}
+	key := details.GetKey()
+	if len(key) == 33 && key[0] == 0x05 {
+		key = key[1:]
+	}
+	if len(key) != 32 {
+		return fmt.Errorf("unexpected length of noise certificate key %d (expected 32)", len(key))
+	}
+	if !hmac.Equal(key, staticDecrypted) {
+		return fmt.Errorf("cert key doesn't match decrypted static")
+	}
+	return nil
+}
+
 func verifyServerCert(certDecrypted, staticDecrypted []byte) error {
+	// Two certificate shapes travel on this field: a flat NoiseCertificate from
+	// the native mobile server and a CertChain from the companion server. In the
+	// flat shape field 2 is the 64-byte root signature; in a chain it is a whole
+	// nested certificate, so the length tells them apart.
+	var flatCert waCert.NoiseCertificate
+	if err := proto.Unmarshal(certDecrypted, &flatCert); err == nil &&
+		len(flatCert.Details) > 0 && len(flatCert.Signature) == 64 {
+		return verifyFlatServerCert(&flatCert, staticDecrypted)
+	}
+
 	var certChain waCert.CertChain
 	err := proto.Unmarshal(certDecrypted, &certChain)
 	if err != nil {

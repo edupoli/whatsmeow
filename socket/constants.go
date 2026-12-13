@@ -26,10 +26,15 @@ const (
 const (
 	NoiseStartPattern = "Noise_XX_25519_AESGCM_SHA256\x00\x00\x00\x00"
 
-	WAMagicValue = 6
+	WAMagicValue       = 6
+	MobileWAMagicValue = 5
 )
 
 var WAConnHeader = []byte{'W', 'A', WAMagicValue, token.DictVersion}
+var MobileConnHeader = []byte{'W', 'A', MobileWAMagicValue, token.DictVersion}
+
+// MobileHost is the plain TCP endpoint a primary (SMS-registered) device uses.
+const MobileHost = "g.whatsapp.net:443"
 
 const (
 	FrameMaxSize    = 1 << 24

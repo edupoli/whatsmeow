@@ -13,12 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +41,7 @@ import (
 	"go.mau.fi/whatsmeow/types/events"
 	"go.mau.fi/whatsmeow/util/keys"
 	waLog "go.mau.fi/whatsmeow/util/log"
+	"go.mau.fi/whatsmeow/util/proxydial"
 )
 
 // EventHandler is a function that can handle events from WhatsApp.
@@ -72,11 +73,20 @@ type Client struct {
 	socketWait       chan struct{}
 	handlerQueueWait chan struct{}
 
-	isLoggedIn            atomic.Bool
-	paired                atomic.Bool
-	expectedDisconnect    *exsync.Event
-	forceAutoReconnect    atomic.Bool
-	EnableAutoReconnect   bool
+	isLoggedIn          atomic.Bool
+	paired              atomic.Bool
+	expectedDisconnect  *exsync.Event
+	forceAutoReconnect  atomic.Bool
+	EnableAutoReconnect bool
+	// Mobile selects the primary-device transport: a plain TCP Noise channel
+	// to g.whatsapp.net instead of the companion WebSocket to web.whatsapp.com.
+	// Set it for a number registered through the Mobile API (RequestSmsCode /
+	// VerifyCode), before calling Connect.
+	Mobile                bool
+	MobileDeviceModel     string
+	MobileManufacturer    string
+	MobileOSVersion       string
+	MobileOSBuild         string
 	InitialAutoReconnect  bool
 	LastSuccessfulConnect time.Time
 	AutoReconnectErrors   int
@@ -113,6 +123,7 @@ type Client struct {
 	ManualHistorySyncDownload       bool
 	DisableManualHistorySyncReceipt bool
 
+	socksDialer       proxy.ContextDialer
 	uploadPreKeysLock sync.Mutex
 	lastPreKeyUpload  time.Time
 	PreKeysUploaded   *exsync.Event
@@ -276,6 +287,7 @@ func NewClient(deviceStore *store.Device, log waLog.Logger) *Client {
 	baseHTTPClient := &http.Client{
 		Transport: (http.DefaultTransport.(*http.Transport)).Clone(),
 	}
+	baseHTTPClient = proxydial.HTTPClient(baseHTTPClient)
 	cli := &Client{
 		mediaHTTP:          ptr.Clone(baseHTTPClient),
 		websocketHTTP:      ptr.Clone(baseHTTPClient),
@@ -334,6 +346,13 @@ func NewClient(deviceStore *store.Device, log waLog.Logger) *Client {
 		"ib":           cli.handleIB,
 		// Apparently there's also an <error> node which can have a code=479 and means "Invalid stanza sent (smax-invalid)"
 	}
+	// A device registered through the Mobile API is the account primary and
+	// speaks the raw TCP transport; a linked companion has a non-zero device
+	// index and keeps the WebSocket transport.
+	if deviceStore != nil && deviceStore.ID != nil && deviceStore.ID.Device == 0 {
+		cli.Mobile = true
+	}
+
 	return cli
 }
 
@@ -345,24 +364,19 @@ func (cli *Client) SetProxyAddress(addr string, opts ...SetProxyOptions) error {
 		cli.SetProxy(nil, opts...)
 		return nil
 	}
-	parsed, err := url.Parse(addr)
-	if err != nil {
-		return err
-	}
-	if parsed.Scheme == "http" || parsed.Scheme == "https" {
-		cli.SetProxy(http.ProxyURL(parsed), opts...)
-	} else if parsed.Scheme == "socks5" {
-		px, err := proxy.FromURL(parsed, &net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		})
+	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
+		parsed, err := url.Parse(addr)
 		if err != nil {
 			return err
 		}
-		cli.SetSOCKSProxy(px, opts...)
-	} else {
-		return fmt.Errorf("unsupported proxy scheme %q", parsed.Scheme)
+		cli.SetProxy(http.ProxyURL(parsed), opts...)
+		return nil
 	}
+	px, err := proxydial.Dialer(addr)
+	if err != nil {
+		return err
+	}
+	cli.SetSOCKSProxy(px, opts...)
 	return nil
 }
 
@@ -417,6 +431,7 @@ func (cli *Client) SetSOCKSProxy(px proxy.Dialer, opts ...SetProxyOptions) {
 	}
 	transport := (http.DefaultTransport.(*http.Transport)).Clone()
 	pxc := px.(proxy.ContextDialer)
+	cli.socksDialer = pxc
 	transport.DialContext = pxc.DialContext
 	cli.setTransport(transport, opt)
 }
@@ -527,6 +542,12 @@ func (cli *Client) WaitForConnection(timeout time.Duration) bool {
 
 // Connect connects the client to the WhatsApp web websocket. After connection, it will either
 // authenticate if there's data in the device store, or emit a QREvent to set up a new link.
+// isMobileTransport reports whether this session is a primary (Mobile API)
+// device. A companion always has a non-zero device index.
+func (cli *Client) isMobileTransport() bool {
+	return cli.Mobile || (cli.Store != nil && cli.Store.ID != nil && cli.Store.ID.Device == 0)
+}
+
 func (cli *Client) Connect() error {
 	return cli.ConnectContext(cli.BackgroundEventCtx)
 }
@@ -576,6 +597,11 @@ func (cli *Client) connect(ctx context.Context) error {
 }
 
 func (cli *Client) unlockedConnect(ctx context.Context) error {
+	// A store that already has a JID is paired, even when this Client was
+	// created before the Mobile API registration set it.
+	if cli.Store.ID != nil {
+		cli.paired.Store(true)
+	}
 	if cli.Store.Deleted {
 		return store.ErrDeviceDeleted
 	}
@@ -593,6 +619,10 @@ func (cli *Client) unlockedConnect(ctx context.Context) error {
 		client = cli.preLoginHTTP
 	}
 	fs := socket.NewFrameSocket(cli.Log.Sub("Socket"), client)
+	fs.Mobile = cli.isMobileTransport()
+	if fs.Mobile && cli.socksDialer != nil {
+		fs.DialContext = cli.socksDialer.DialContext
+	}
 	if userAgent := cli.getUserAgent(); userAgent != "" {
 		fs.HTTPHeaders.Set("User-Agent", userAgent)
 	}
